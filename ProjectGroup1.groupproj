@@ -1,0 +1,48 @@
+﻿<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{7A117086-87BB-45D0-B6F3-D40DB01AB962}</ProjectGuid>
+    </PropertyGroup>
+    <ItemGroup>
+        <Projects Include="vk_ws.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="Delphi-WebSocket-master\Demo\Project1.dproj">
+            <Dependencies/>
+        </Projects>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Default.Personality.12</Borland.Personality>
+        <Borland.ProjectType/>
+        <BorlandProject>
+            <Default.Personality/>
+        </BorlandProject>
+    </ProjectExtensions>
+    <Target Name="vk_ws">
+        <MSBuild Projects="vk_ws.dproj"/>
+    </Target>
+    <Target Name="vk_ws:Clean">
+        <MSBuild Projects="vk_ws.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="vk_ws:Make">
+        <MSBuild Projects="vk_ws.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="Project1">
+        <MSBuild Projects="Delphi-WebSocket-master\Demo\Project1.dproj"/>
+    </Target>
+    <Target Name="Project1:Clean">
+        <MSBuild Projects="Delphi-WebSocket-master\Demo\Project1.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="Project1:Make">
+        <MSBuild Projects="Delphi-WebSocket-master\Demo\Project1.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="Build">
+        <CallTarget Targets="vk_ws;Project1"/>
+    </Target>
+    <Target Name="Clean">
+        <CallTarget Targets="vk_ws:Clean;Project1:Clean"/>
+    </Target>
+    <Target Name="Make">
+        <CallTarget Targets="vk_ws:Make;Project1:Make"/>
+    </Target>
+    <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
+</Project>

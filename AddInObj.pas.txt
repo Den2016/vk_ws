@@ -1,0 +1,769 @@
+unit AddInObj;
+
+interface
+{*
+  Внешнеяя компонента для использования вебсокетов в 1С
+  Предоставляет серверную и клиентскую часть.
+  Сервер - запускает сервер на заданном порту,
+  вызывает событие в 1С при получении данных, 1С может отреагировать
+  вызовом метода ServerSend
+  Свойство ServerStatus предоставляет статус подключения
+
+  Клиент - подключается к серверу на указанный в параметрах адрес и порт.
+  Вызывает события в 1С при успешном подключении, при отключении, при получении
+  данных от сервера, можно отправить данные на сервер методом ClientSend
+  Свойство ClientStatus предоставляет статус подключения
+*}
+
+uses  { Какие библиотеки используем }
+  ComServ, ComObj, ActiveX, SysUtils, Windows, AddInLib, Classes,
+  IdWebSocketSimpleClient;
+
+     const c_AddinName = 'vk_ws'; //Имя внешней компоненты
+
+     //Количество свойств
+     const c_PropCount = 3;
+
+     //Идентификаторы свойств
+     type TProperties = (
+       propWSPort,
+       propServerStatus,
+       propClientStatus
+     );
+
+     //Имена свойств, видимые из 1С
+     //Порядок соблюдайте точно такой же, что и в TProperties
+    const c_PropNames: Array[0..c_PropCount-1, 0..1] of ShortString =
+    (
+      ('WSPort','ВСПорт'),
+      ('ServerStatus','СерверСтатус'),
+      ('ClientStatus','КлиентСтатус')
+
+    );
+
+    //Количество методов
+     const c_MethCount = 6;
+    //Идентификаторы методов.
+    type TMethods = (
+       methServerStart,
+       methServerStop,
+       methServerSend,
+       methClientConnect,
+       methClientDisconnect,
+       methClientSend
+       );
+
+    //Имена методов, видимые из 1С
+     //Порядок соблюдайте точно такой же, что и в TMethods
+    const c_MethNames: Array[0..c_MethCount-1,0..1] of ShortString =
+    (
+    ('ServerStart','СерверСтарт'),
+    ('ServerStop','СерверСтоп'),
+    ('ServerSend','СерверОтправить'),
+    ('ClientConnect','КлиентПодключить'),
+    ('ClientDisconnect','КлиентОтключить'),
+    ('ClientSend','КлиентОтправить')
+    );
+
+const
+{Нажмите Ctrl-Shift-G чтобы сгенерировать новый уникальный идентификатор GUID}
+     CLSID_AddInObject : TGUID = '{23E56CCD-EDD4-4A52-8ECD-43D5CD21DCB1}';
+type
+
+
+  AddInObject = class(TComObject, IDispatch, IInitDone, ILanguageExtender)
+
+  public
+    MyThread: TThread;
+
+    g_ErrorMsg: String;
+    g_isOpen: Boolean;
+    g_client: TIdSimpleWebSocketClient;
+    g_client_name: String;
+
+
+    i1cv7: IDispatch;
+    iStatus: IStatusLine;
+    iExtWindows: IExtWndsSupport;
+    iError: IErrorLog;
+    iEvent : IAsyncEvent;
+  protected
+    { These two methods is convenient way to access function
+      parameters from SAFEARRAY vector of variants }
+    function GetNParam(var pArray : PSafeArray; lIndex: Integer ): OleVariant;
+    procedure PutNParam(var pArray: PSafeArray; lIndex: Integer; var varPut: OleVariant);
+
+    { IInitDone implementation }
+    function Init(pConnection: IDispatch): HResult; stdcall;
+    function Done: HResult; stdcall;
+    function GetInfo(var pInfo: PSafeArray): HResult; stdcall;
+
+    { ILanguageExtender implementation }
+    function RegisterExtensionAs(var bstrExtensionName: WideString): HResult; stdcall;
+    function GetNProps(var plProps: Integer): HResult; stdcall;
+    function FindProp(const bstrPropName: WideString; var plPropNum: Integer): HResult; stdcall;
+    function GetPropName(lPropNum, lPropAlias: Integer; var pbstrPropName: WideString): HResult; stdcall;
+    function GetPropVal(lPropNum: Integer; var pvarPropVal: OleVariant): HResult; stdcall;
+    function SetPropVal(lPropNum: Integer; var varPropVal: OleVariant): HResult; stdcall;
+    function IsPropReadable(lPropNum: Integer; var pboolPropRead: Integer): HResult; stdcall;
+    function IsPropWritable(lPropNum: Integer; var pboolPropWrite: Integer): HResult; stdcall;
+    function GetNMethods(var plMethods: Integer): HResult; stdcall;
+    function FindMethod(const bstrMethodName: WideString; var plMethodNum: Integer): HResult; stdcall;
+    function GetMethodName(lMethodNum, lMethodAlias: Integer; var pbstrMethodName: WideString): HResult; stdcall;
+    function GetNParams(lMethodNum: Integer; var plParams: Integer): HResult; stdcall;
+    function GetParamDefValue(lMethodNum, lParamNum: Integer; var pvarParamDefValue: OleVariant): HResult; stdcall;
+    function HasRetVal(lMethodNum: Integer; var pboolRetValue: Integer): HResult; stdcall;
+    function CallAsProc(lMethodNum: Integer; var paParams: PSafeArray): HResult; stdcall;
+    function CallAsFunc(lMethodNum: Integer; var pvarRetValue: OleVariant; var paParams: PSafeArray): HResult; stdcall;
+
+    { IDispatch }
+    function GetIDsOfNames(const IID: TGUID; Names: Pointer;
+      NameCount, LocaleID: Integer; DispIDs: Pointer): HResult; virtual; stdcall;
+    function GetTypeInfo(Index, LocaleID: Integer; out TypeInfo): HResult; virtual; stdcall;
+    function GetTypeInfoCount(out Count: Integer): HResult; virtual; stdcall;
+    function Invoke(DispID: Integer; const IID: TGUID; LocaleID: Integer;
+      Flags: Word; var Params; VarResult, ExcepInfo, ArgErr: Pointer): HResult; virtual; stdcall;
+    { Hook }
+
+    { IStatusLine }
+    function SetStatusLine(const bstrSource: WideString): HResult; safecall;
+    function ResetStatusLine(): HResult; safecall;
+
+    procedure ShowErrorLog(fMessage:WideString);
+
+    procedure Send_WS_Event(source,event,data:WideString);
+
+    procedure ClientError(Sender: TObject; exception:Exception;const Text: string; var forceDisconnect);
+    procedure ClientDataEvent(Sender: TObject; const Text: string);
+    procedure ClientConnectionDataEvent(Sender: TObject; const Text: string);
+
+
+  end;
+
+type
+  TMyThread = class(TThread) //Новый класс
+  private
+    MyObject: AddInObject;
+
+  protected
+    constructor Create(prm_Obj:AddInObject);
+    procedure Execute; override;
+  end;
+
+
+implementation
+
+var
+    g_kb_str: String;
+    g_kb_CriticalSection: _RTL_CRITICAL_SECTION;
+    g_kb_counter: Integer;
+    g_sz_barcodes: TStringList;
+    g_kb_CurrentHook: HHook; //contains the handle of the currently installed hook
+    g_kb_HookInstalled: boolean; //true if a hook is installed
+
+
+
+//=======================  General functions  ================================
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetNParam(var pArray : PSafeArray; lIndex: Integer ): OleVariant;
+var
+  varGet : OleVariant;
+begin
+  SafeArrayGetElement(pArray,lIndex,varGet);
+  GetNParam := varGet;
+end;
+
+///////////////////////////////////////////////////////////////////////
+procedure AddInObject.PutNParam(var pArray: PSafeArray; lIndex: Integer; var varPut: OleVariant);
+begin
+  SafeArrayPutElement(pArray,lIndex,varPut);
+end;
+
+
+
+//======================= IInitDone interface ================================
+///////////////////////////////////////////////////////////////////////
+function AddInObject.Init(pConnection: IDispatch): HResult; stdcall;
+//var  wnd: HWND;
+begin
+  i1cv7:=pConnection;
+
+  iError:=nil;
+  pConnection.QueryInterface(IID_IErrorLog,iError);
+
+  iStatus:=nil;
+  pConnection.QueryInterface(IID_IStatusLine,iStatus);
+
+  iEvent := nil;
+  pConnection.QueryInterface(IID_IAsyncEvent,iEvent);
+  iEvent.SetEventBufferDepth(300); //глубина буфера событий
+
+
+//  iExtWindows:=nil;
+//  pConnection.QueryInterface(IID_IExtWndsSupport,iExtWindows);
+
+
+//  iExtWindows.GetAppMainFrame(wnd);
+//  Application.Handle := wnd;
+
+
+   g_client := TIdSimpleWebSocketClient.Create(nil);
+   g_client.onDataEvent := ClientDataEvent;
+   g_client.onError := ClientError;
+   g_client.onConnectionDataEvent := ClientConnectionDataEvent;
+   g_client_name := 'WSClient';
+
+  //g_cp:= T_ComPort.Create;
+
+  MyThread:=nil;
+  g_isOpen:=False;
+  g_kb_str:='';
+  g_sz_barcodes:=TStringList.Create;
+
+  Init := S_OK;
+end;
+
+///////////////////////////////////////////////////////////////////////
+function AddInObject.Done: HResult; stdcall;
+begin
+
+  if(g_client.Connected) then g_client.Disconnect;
+  FreeAndNil(g_client);
+
+
+  If ( iStatus <> nil ) then
+    iStatus._Release();
+
+  If ( iExtWindows <> nil ) then
+    iExtWindows._Release();
+
+  If ( iError <> nil ) then
+    iError._Release();
+
+  if (iEvent <> nil) then
+    iEvent._Release();
+
+  if (MyThread <> nil) then begin
+        MyThread.Terminate; //завершаем поток
+        MyThread.WaitFor; //ждем, когда поток закончит свое выполнение
+        //g_cp.ClosePort();
+        if Assigned(MyThread) then FreeAndNil(MyThread);
+  end;
+
+//  if Assigned(g_cp) then FreeAndNil(g_cp);
+  if Assigned(g_sz_barcodes) then FreeAndNil(g_sz_barcodes);
+
+//  if g_kb_HookInstalled then begin
+//    UnhookWindowsHookEx(g_kb_CurrentHook);
+//    g_kb_HookInstalled:=false;
+//  end;
+
+
+
+
+  Done := S_OK;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetInfo(var pInfo: PSafeArray{(OleVariant)}): HResult; stdcall;
+var  varInfo : OleVariant;
+begin
+  varInfo := '2000';
+  PutNParam(pInfo,0,varInfo);
+
+  GetInfo := S_OK;
+end;
+
+//======================= IStatusLine Interface ==============================
+///////////////////////////////////////////////////////////////////////
+function AddInObject.SetStatusLine(const bstrSource: WideString): HResult; safecall;
+begin
+  SetStatusLine:=S_OK;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.ResetStatusLine(): HResult; safecall;
+begin
+  //ResetStatusLine: = S_OK;
+end;
+
+//======================= ILanguageExtender Interface ========================
+///////////////////////////////////////////////////////////////////////
+function AddInObject.RegisterExtensionAs(var bstrExtensionName: WideString): HResult; stdcall;
+begin
+  bstrExtensionName := c_AddinName;
+  RegisterExtensionAs := S_OK;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetNProps(var plProps: Integer): HResult; stdcall;
+begin
+     plProps := Integer(c_PropCount);
+     GetNProps := S_OK;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.FindProp(const bstrPropName: WideString; var plPropNum: Integer): HResult; stdcall;
+var
+  NewPropName: WideString;
+  i: Integer;
+begin
+     plPropNum := -1;
+
+     NewPropName:=bstrPropName;
+
+     for i:=0 to c_PropCount-1 do begin
+       if (NewPropName=c_PropNames[i,0]) or (NewPropName=c_PropNames[i,1]) then begin
+         plPropNum:=i;
+         break;
+       end;
+     end;
+
+     if (plPropNum = -1) then
+       begin
+         FindProp := S_FALSE;
+         Exit;
+       end;
+
+     FindProp := S_OK;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetPropName(lPropNum, lPropAlias: Integer; var pbstrPropName: WideString): HResult; stdcall;
+begin
+     pbstrPropName := '';
+     if (lPropAlias<>0) and (lPropAlias<>1) then begin
+            GetPropName := S_FALSE;
+            Exit;
+     end;
+     if (lPropNum<0) or (lPropNum>=c_PropCount) then begin
+            GetPropName := S_FALSE;
+            Exit;
+     end;
+
+     pbstrPropName := c_PropNames[lPropNum, lPropAlias];
+
+     GetPropName := S_OK;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetPropVal(lPropNum: Integer; var pvarPropVal: OleVariant): HResult; stdcall;
+//Здесь 1С читает значения свойств
+begin
+     VarClear(pvarPropVal);
+     try
+//       case TProperties(lPropNum) of
+//            propErrorMsg:
+//              begin
+//                   pvarPropVal := g_ErrorMsg;
+//              end;
+//            propEOL:
+//              begin
+//                   pvarPropVal := g_cp.p_EOL;
+//              end;
+//            propBaudRate:
+//              begin
+//                   pvarPropVal := g_cp.p_BaudRate;
+//              end;
+//            propByteSize:
+//              begin
+//                   pvarPropVal := g_cp.p_ByteSize;
+//              end;
+//            propParity:
+//              begin
+//                   pvarPropVal := g_cp.p_Parity;
+//              end;
+//            propStopBits:
+//              begin
+//                   pvarPropVal := g_cp.p_StopBits;
+//              end;
+//            else
+//              GetPropVal := S_FALSE;
+//              Exit;
+//       end;
+      except
+
+           on E:Exception do begin
+             g_ErrorMsg:=E.Message;
+             ShowErrorLog(g_ErrorMsg);
+           end;
+
+      end; //try
+     GetPropVal := S_OK;
+end;
+procedure AddInObject.Send_WS_Event(source,event, data: WideString);
+begin
+  iEvent.ExternalEvent(source, event, data);
+end;
+
+///////////////////////////////////////////////////////////////////////
+function AddInObject.SetPropVal(lPropNum: Integer; var varPropVal: OleVariant): HResult; stdcall;
+//Здесь 1С устанавливает значения свойств
+begin
+     try
+//       case TProperties(lPropNum) of
+//            propEOL:
+//              begin
+//                   g_cp.p_EOL:=varPropVal;
+//              end;
+//            propBaudRate:
+//              begin
+//                   g_cp.p_BaudRate:=varPropVal;
+//              end;
+//            propByteSize:
+//              begin
+//                   g_cp.p_ByteSize:=varPropVal;
+//              end;
+//            propParity:
+//              begin
+//                   g_cp.p_Parity:=varPropVal;
+//              end;
+//            propStopBits:
+//              begin
+//                   g_cp.p_StopBits:=varPropVal;
+//              end;
+//            else
+//              SetPropVal := S_FALSE;
+//              Exit;
+//       end;
+      except
+           on E:Exception do begin
+             g_ErrorMsg:=E.Message;
+             ShowErrorLog(g_ErrorMsg);
+           end;
+      end; //try
+  SetPropVal := S_OK;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.IsPropReadable(lPropNum: Integer; var pboolPropRead: Integer): HResult; stdcall;
+{Здесь 1С узнает, можно ли читать свойства}
+begin
+
+     case TProperties(lPropNum) of
+          propWSPort: pboolPropRead := 1;{1=можно читать свойство, 0=нет}
+          propServerStatus: pboolPropRead := 1;{1=можно читать свойство, 0=нет}
+          propClientStatus: pboolPropRead := 1;{1=можно читать свойство, 0=нет}
+     else
+            IsPropReadable := S_FALSE;
+            Exit;
+     end;
+
+     IsPropReadable := S_OK;
+
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.IsPropWritable(lPropNum: Integer; var pboolPropWrite: Integer): HResult; stdcall;
+//Здесь 1С узнает, можно ли изменять свойство
+begin
+     case TProperties(lPropNum) of
+          propWSPort: pboolPropWrite := 1;{1=можно записывать свойство, 0=нет}
+          propServerStatus: pboolPropWrite := 0;{1=можно записывать свойство, 0=нет}
+          propClientStatus: pboolPropWrite := 0;{1=можно записывать свойство, 0=нет}
+          else
+            IsPropWritable := S_FALSE;
+            Exit;
+     end;
+
+     IsPropWritable := S_OK;
+end;
+procedure AddInObject.ClientConnectionDataEvent(Sender: TObject;
+  const Text: string);
+begin
+  Send_WS_Event(g_client_name,'подключение',Text);
+end;
+
+procedure AddInObject.ClientDataEvent(Sender: TObject; const Text: string);
+begin
+  Send_WS_Event(g_client_name,'сообщение',Text);
+end;
+
+procedure AddInObject.ClientError(Sender: TObject; exception: Exception;
+  const Text: string; var forceDisconnect);
+begin
+  Send_WS_Event(g_client_name,'ошибка',Text);
+end;
+
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetNMethods(var plMethods: Integer): HResult; stdcall;
+begin
+     plMethods := c_MethCount;
+     GetNMethods := S_OK;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.FindMethod(const bstrMethodName: WideString; var plMethodNum: Integer): HResult; stdcall;
+var NewMethodName: WideString;
+var i:Integer;
+begin
+  NewMethodName := bstrMethodName;
+
+     plMethodNum := -1;
+
+     for i:=0 to c_MethCount-1 do begin
+       if (NewMethodName=c_MethNames[i,0]) or (NewMethodName=c_MethNames[i,1]) then begin
+         plMethodNum := i;
+         break;
+       end;
+     end;
+
+     if (plMethodNum = -1) then
+       begin
+         FindMethod := S_FALSE;
+         Exit;
+       end;
+
+     FindMethod := S_OK;
+
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetMethodName(lMethodNum, lMethodAlias: Integer; var pbstrMethodName: WideString): HResult; stdcall;
+begin
+
+     pbstrMethodName := '';
+     if (lMethodAlias<>0) and (lMethodAlias<>1) then begin
+            Result := S_FALSE;
+            Exit;
+     end;
+     if (lMethodNum<0) or (lMethodNum>=c_MethCount) then begin
+            Result := S_FALSE;
+            Exit;
+     end;
+
+     pbstrMethodName := c_MethNames[lMethodNum, lMethodAlias];
+
+     GetMethodName := S_OK;
+
+end;
+
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetNParams(lMethodNum: Integer; var plParams: Integer): HResult; stdcall;
+//Здесь 1С узнает количество параметров у методов
+begin
+
+     plParams := 0;
+
+     case TMethods(lMethodNum) of
+
+          methServerStart: plParams := 1;{1 параметр}
+          methServerStop: plParams := 0;{1 параметр}
+          methServerSend: plParams := 1;{1 параметр}
+          methClientConnect: plParams := 1;{1 параметр}
+          methClientDisconnect: plParams := 0;{0 параметр}
+          methClientSend: plParams := 1;{1 параметр}
+          else
+            begin
+               GetNParams := S_FALSE;
+               Exit;
+            end;
+     end;
+
+     GetNParams := S_OK;
+
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetParamDefValue(lMethodNum, lParamNum: Integer; var pvarParamDefValue: OleVariant): HResult; stdcall;
+begin
+  { Ther is no default value for any parameter }
+  VarClear(pvarParamDefValue);
+  GetParamDefValue := S_OK;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.HasRetVal(lMethodNum: Integer; var pboolRetValue: Integer): HResult; stdcall;
+//Здесь 1С узнает, какие методы работают как функции
+begin
+     pboolRetValue := 1; //Все методы возвращают значение
+     HasRetVal := S_OK;
+end;
+
+
+
+///////////////////////////////////////////////////////////////////////
+function AddInObject.CallAsProc(lMethodNum: Integer; var paParams: PSafeArray{(OleVariant)}): HResult; stdcall;
+//Здесь 1С выполняет код процедур
+begin
+    CallAsProc := S_FALSE;
+end;
+
+
+
+
+
+
+///////////////////////////////////////////////////////////////////////
+function AddInObject.CallAsFunc(lMethodNum: Integer; var pvarRetValue: OleVariant; var paParams: PSafeArray): HResult; stdcall;
+{Здесь 1С выполняет код функций}
+var PortName: String;
+var str: String;
+var isHook: Integer;
+begin
+  pvarRetValue:=0;
+  try
+    case TMethods(lMethodNum) of
+
+      methServerStart: begin
+          PortName:=trim(GetNParam(paParams,0));//Имя COM-порта
+
+//          if g_isOpen then
+//            Raise Exception.Create('Порт уже открыт');
+//
+//
+//          g_cp.OpenPort(PortName);
+//
+//          //MessageBox(0, 'порт открыт', '*debug',0);
+//
+//          if MyThread<>Nil then
+//            Raise Exception.Create('Поток уже инициализирован.');
+//
+//            //MessageBox(0, pchar('создание потока'+PortName), '*debug',0);
+//            MyThread := TMyThread.Create(Self);
+//          g_isOpen:=True;
+      end;
+
+      methServerStop: begin
+//          if g_isOpen=False then
+//            Raise Exception.Create('Порт не был открыт');
+//        MyThread.Terminate; //завершаем поток
+//        MyThread.WaitFor; //ждем, когда поток закончит свое выполнение
+//        MyThread.Destroy;
+//        MyThread:=nil;
+//        g_cp.ClosePort();
+//        g_isOpen:=False;
+      end;
+
+      methServerSend: begin
+//          if g_isOpen=False then
+//            Raise Exception.Create('Порт не был открыт');
+//
+//          str:=GetNParam(paParams,0);//Строка для записи в COM-порт
+//
+//          //MessageBox(0, pchar(str), '-1', 0);
+//
+//          g_cp.WriteString(str);
+//          //MessageBox(0, pchar(str), '-10', 0);
+      end;
+      methClientConnect: begin
+        str:=GetNParam(paParams,0);//Строка для подключения вида ws://localhost:12345
+        try
+          g_client.Connect(str);
+
+        except
+          on e:Exception do begin
+            Send_WS_Event('WSClient','Ошибка',e.Message);
+          end;
+        end;
+      end;
+      methClientDisconnect: begin
+        if(g_client.Connected) then g_client.Disconnect;
+      end;
+
+
+    else begin
+           CallAsFunc := S_FALSE;
+           Exit;
+         end;
+    end; //case
+
+  except
+
+    on E:Exception do begin
+      g_ErrorMsg:=E.Message;
+      ShowErrorLog(g_ErrorMsg);
+    end;
+
+  end; //try
+  CallAsFunc := S_OK;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetIDsOfNames(const IID: TGUID; Names: Pointer;
+  NameCount, LocaleID: Integer; DispIDs: Pointer): HResult;
+begin
+  Result := E_NOTIMPL;
+end;
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetTypeInfo(Index, LocaleID: Integer;
+  out TypeInfo): HResult;
+begin
+  Result := E_NOTIMPL;
+end;
+
+///////////////////////////////////////////////////////////////////////
+function AddInObject.GetTypeInfoCount(out Count: Integer): HResult;
+begin
+  Result := E_NOTIMPL;
+end;
+
+///////////////////////////////////////////////////////////////////////
+function AddInObject.Invoke(DispID: Integer; const IID: TGUID; LocaleID: Integer;
+  Flags: Word; var Params; VarResult, ExcepInfo, ArgErr: Pointer): HResult;
+begin
+  Result := E_NOTIMPL;
+end;
+
+///////////////////////////////////////////////////////////////////////
+procedure AddInObject.ShowErrorLog(fMessage:WideString);
+var
+  ErrInfo: PExcepInfo;
+begin
+  If Trim(fMessage) = '' then Exit;
+  New(ErrInfo);
+  ErrInfo^.bstrSource := c_AddinName;
+  ErrInfo^.bstrDescription := fMessage;
+  ErrInfo^.wCode:=1006;
+  ErrInfo^.sCode:=E_FAIL; //генерация исключения в 1С
+  iError.AddError(nil, ErrInfo);
+end;
+
+///////////////////////////////////////////////////////////////////////
+//Процедура потока
+procedure TMyThread.Execute;
+var str: String;
+begin
+  try
+     repeat
+//       str:=MyObject.g_cp.ReadString;
+//       str:=trim(str);
+//       if str<>'' then begin
+//         //MessageBox(0, pchar('Считан код: '+str), '*debug',0);
+//         MyObject.iEvent.ExternalEvent(c_AddinName, 'BarCodeValue', str);
+//       end;
+//
+//       EnterCriticalSection(g_kb_CriticalSection);
+//
+//         try
+//           if g_sz_barcodes.Count>0 then begin
+//             MyObject.iEvent.ExternalEvent(c_AddinName, 'BarCodeValue', g_sz_barcodes.Strings[0]);
+//             g_sz_barcodes.Delete(0);
+//             g_kb_str:='';
+//           end;
+//         except
+//         end;
+//
+//       LeaveCriticalSection(g_kb_CriticalSection);
+//       sleep(500);
+     until terminated;
+  except
+     on E:Exception do begin
+       MyObject.ShowErrorLog('Ошибка чтения из COM-порта: '+E.Message);
+     end;
+  end;
+
+end;
+
+///////////////////////////////////////////////////////////////////////
+constructor TMyThread.Create(prm_Obj:AddInObject);
+begin
+    inherited Create(False);
+    MyObject:=prm_Obj;
+end;
+
+
+
+///////////////////////////////////////////////////////////////////////
+
+
+initialization
+  ComServer.SetServerName('AddIn');
+  TComObjectFactory.Create(ComServer,AddInObject,CLSID_AddInObject,
+    c_AddinName,'V7 AddIn 2.0',ciMultiInstance);
+
+  InitializeCriticalSection(g_kb_CriticalSection);
+
+finalization
+
+  DeleteCriticalSection(g_kb_CriticalSection);
+
+
+end.
